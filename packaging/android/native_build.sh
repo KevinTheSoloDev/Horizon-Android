@@ -6,8 +6,10 @@
 #   native_build.sh SOURCE OUT BUNDLE...
 set -euo pipefail
 
-MIXINS_GIT=https://github.com/horizon-rust/horizon-mixins
-MIXINS_REV=1e758beab4f00b7ab82183f5b4a7ec4f42599a98
+# Overridable, because the repository the pin names was taken down: an injection mod's
+# build needs a live fork and a revision in it (MIXINS_GIT=... MIXINS_REV=... native_build.sh).
+MIXINS_GIT=${MIXINS_GIT:-https://github.com/horizon-rust/horizon-mixins}
+MIXINS_REV=${MIXINS_REV:-1e758beab4f00b7ab82183f5b4a7ec4f42599a98}
 
 fail() { echo "native_build: $*" >&2; exit 1; }
 [ $# -ge 3 ] || fail "usage: native_build.sh SOURCE OUT BUNDLE..."
@@ -20,9 +22,6 @@ profile=${PROFILE:-fast}
 mkdir -p "$cache"
 
 tools=$cache/mixins-${MIXINS_REV:0:12}
-if [ ! -x "$tools/bin/horizon-mixins" ]; then
-  cargo install --locked --git "$MIXINS_GIT" --rev "$MIXINS_REV" --root "$tools" horizon-mixins-cli
-fi
 
 commit=$(git -C "$source" rev-parse HEAD)
 work=$(mktemp -d)
@@ -67,6 +66,11 @@ done
 
 cargo fetch --locked --manifest-path "$work/source/Cargo.toml" > /dev/null
 if [ -n "$(ls -A "$work/mods" 2>/dev/null)" ]; then
+  # Only a build with injections needs the tool: a set of nothing but [api] trait mods was
+  # moved to api_only_mods above and is wired in after this, so it must not clone anything.
+  if [ ! -x "$tools/bin/horizon-mixins" ]; then
+    cargo install --locked --git "$MIXINS_GIT" --rev "$MIXINS_REV" --root "$tools" horizon-mixins-cli
+  fi
   "$tools/bin/horizon-mixins" apply --workspace "$work/source" --mods "$work/mods" --out "$work/stage"
 else
   cp -a "$work/source" "$work/stage"
