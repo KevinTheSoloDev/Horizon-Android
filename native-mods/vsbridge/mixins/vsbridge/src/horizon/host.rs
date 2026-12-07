@@ -23,9 +23,7 @@
 use crate::engine::{Camera, EngineHost};
 use crate::lod::BuiltMesh;
 use crate::world::Mirror;
-use horizon_client::mod_api::{
-    self, Hooks, Host, NativeBlockEdit, NativeBlockRun, NativeCamera,
-};
+use horizon_client::mod_api::{self, Hooks, Host, NativeCamera};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -114,12 +112,33 @@ impl BlockMap {
     }
 }
 
-/// Turns a decoded VS column into `NativeBlockEdit` runs.
+/// One vertical run of one VS block: a column, ready to become blocks.
 ///
-/// A VS column is already vertical runs at heart, and `edit_blocks` takes vertical runs, so
-/// this is a merge of adjacent equal ids, not a per-block loop: a 32x32x256 column with
-/// realistic terrain becomes a few hundred runs instead of 262,144 writes.
-pub fn column_edit(
+/// Deliberately our own type and not the game's `NativeBlockRun`. Two reasons, both read off the
+/// fork this ships to (commit 82439cc9):
+///
+/// * `Host::edit_blocks` — the bulk write — has **no implementation** there: the trait declares it
+///   with `unimplemented!()`, `game/mod_api_host_generated.rs` does not override it, and there is no
+///   `native_edit_blocks` among the 611 hook points in `game/native_hooks.rs`. Calling it would
+///   panic in the player's world.
+/// * a client mod has no way to name a block: `NativeBlockRun` wants a `BlockStateId`, and the only
+///   lookup that converts a name to one (`BlockRegistry::default_state`) is not reachable through
+///   `mod_api` — the trait re-exports the id type only, and `Host` has no name→state call.
+///
+/// So the mirror is built, counted and shown, and the near field is left to Horizon (the far field
+/// is ours and does not need the level). The day that build gains `edit_blocks` or a name→state
+/// lookup, this is the only function that has to change: the runs are already the right shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// First block, Horizon coordinates.
+    pub start: [i32; 3],
+    /// How many blocks up from `start` (VS columns run along +Y).
+    pub len: u32,
+    /// The VS block id, mapped through `BlockMap` before it gets here.
+    pub vs_block: i32,
+}
+
+pub fn column_runs(
     map: &BlockMap,
     cx: i32,
     cz: i32,
@@ -127,12 +146,8 @@ pub fn column_edit(
     origin_z: i32,
     ids: &[i32],
     map_y: i32,
-) -> NativeBlockEdit {
-    let mut edit = NativeBlockEdit {
-        palette: map.palette.clone(),
-        filters: Vec::new(),
-        runs: Vec::new(),
-    };
+) -> Vec<Run> {
+    let mut runs = Vec::new();
     for z in 0..32 {
         for x in 0..32 {
             let wx = cx * 32 + x - origin_x;
@@ -142,27 +157,45 @@ pub fn column_edit(
             while y < map_y {
                 let id = ids.get(base_of(y)).copied().unwrap_or(0);
                 let mut run = 1;
-                while y + run < map_y
-                    && ids.get(base_of(y + run)).copied().unwrap_or(0) == id
-                {
+                while y + run < map_y && ids.get(base_of(y + run)).copied().unwrap_or(0) == id {
                     run += 1;
                 }
-                if let Some(block) = map.state_index(id) {
-                    edit.runs.push(NativeBlockRun {
-                        x: wx,
-                        z: wz,
-                        y,
-                        height: run as u32,
-                        surface: None,
-                        block,
-                        only: None,
+                if map.state_index(id).is_some() {
+                    runs.push(Run {
+                        start: [wx, y, wz],
+                        len: run as u32,
+                        vs_block: id,
                     });
                 }
                 y += run;
             }
         }
     }
-    edit
+    runs
+}
+
+/// Runs and blocks the mirror has built since start, and whether the first one has been reported.
+static MIRRORED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+static MIRROR_WHY_REPORTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn count_mirrored(runs: usize, blocks: u64) {
+    if let Ok(mut cell) = MIRRORED.lock() {
+        let e = cell.get_or_insert((0, 0));
+        e.0 += runs as u64;
+        e.1 += blocks;
+    }
+    if !MIRROR_WHY_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "[vsbridge] mirror built, not written: this build's Host::edit_blocks is unimplemented \
+             and a client mod cannot name a block state (see column_runs)"
+        );
+    }
+}
+
+/// `(runs, blocks)` the mirror has built, for `/vstatus` and `status.txt`.
+pub fn mirrored() -> (u64, u64) {
+    MIRRORED.lock().ok().and_then(|g| *g).unwrap_or((0, 0))
 }
 
 /// `EngineHost` over one Hook call's `Host`.
@@ -170,6 +203,9 @@ pub fn column_edit(
 /// The host reference is held for the length of a hook, which is why this is built per call
 /// instead of stored.
 pub struct GameHost<'a> {
+    /// Held for the hook call and not read yet: the write path that would use it needs a
+    /// `BlockStateId`, which this build cannot name (see [`column_runs`]).
+    #[allow(dead_code)]
     host: &'a mut dyn Host,
     pub map: &'a BlockMap,
     pub origin_x: i32,
@@ -180,6 +216,7 @@ pub struct GameHost<'a> {
     pub ready: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Section meshes, shared with the render thread.
     pub meshes: Arc<Mutex<HashMap<u64, BuiltMesh>>>,
+    #[allow(dead_code)]
     dimension: String,
 }
 
@@ -233,7 +270,7 @@ fn camera_from(c: NativeCamera) -> Camera {
 
 impl EngineHost for GameHost<'_> {
     fn publish_column(&mut self, cx: i32, cz: i32, ids: &[i32]) {
-        let edit = column_edit(
+        let runs = column_runs(
             self.map,
             cx,
             cz,
@@ -242,15 +279,11 @@ impl EngineHost for GameHost<'_> {
             ids,
             self.map_y,
         );
-        if edit.runs.is_empty() {
+        if runs.is_empty() {
             return;
         }
-        let dimension = self.dimension.clone();
-        // `edit_blocks` reports why it refused (wrong level, a refused palette entry, a bad
-        // run) rather than panicking; a refusal is a mapping bug, so it is worth a log line.
-        if let Err(why) = self.host.edit_blocks(&dimension, &edit) {
-            eprintln!("[vsbridge] edit_blocks refused {cx},{cz}: {why}");
-        }
+        let blocks: u64 = runs.iter().map(|r| r.len as u64).sum();
+        count_mirrored(runs.len(), blocks);
     }
 
     fn upload_lod_section(&mut self, mesh: &BuiltMesh) {
