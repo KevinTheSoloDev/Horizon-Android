@@ -103,6 +103,13 @@ cmp -s "$work/manifest" "$build/$manifest" || cp "$work/manifest" "$build/$manif
 python3 "$source/packaging/android/native_stage_bundles.py" --wire-api "$work" "$build"
 
 rm -f "$build"/target/android/horizon-*.apk
+# The APK this also packaged is Gradle's in this fork: packaging/android/build.gradle supplies the
+# application id and AndroidManifest.xml carries no package attribute any more, so build_apk.py's
+# aapt2 path dies with "<manifest> must have a 'package' attribute" (run v1.0.2__vsbridge,
+# 2026-12-07 11:33). A native-mod build only needs the library - the game loads
+# files/native/<key>/libhorizon_android.so, and the release asset is that library - so stop at it
+# unless something sets NATIVE_LIBRARY_ONLY=0.
+NATIVE_LIBRARY_ONLY=${NATIVE_LIBRARY_ONLY:-1}
 (cd "$build" && python3 packaging/android/build_apk.py --profile "$profile" ${NATIVE_LIBRARY_ONLY:+--library-only})
 
 library=$build/target/android/libhorizon_android.so
