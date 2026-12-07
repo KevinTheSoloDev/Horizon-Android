@@ -231,11 +231,15 @@ impl HorizonState {
         let _ = std::fs::write(
             path,
             format!(
-                "vsbridge {}\n{line}\nserver {}:{}\nblocks {} mapping(s) loaded\n",
+                "vsbridge {}\n{line}\nserver {}:{}\nblocks {} mapping(s) loaded\n\
+                 mirror {} run(s) / {} block(s) built, not written: this build has no \
+                 Host::edit_blocks and no name->state lookup (see column_runs)\n",
                 env!("CARGO_PKG_VERSION"),
                 self.host_addr,
                 self.port,
                 self.map.len(),
+                super::host::mirrored().0,
+                super::host::mirrored().1,
             ),
         );
     }
