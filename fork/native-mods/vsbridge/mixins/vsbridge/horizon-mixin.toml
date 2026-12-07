@@ -1,0 +1,18 @@
+[mod]
+id = "vsbridge"
+version = "0.1.0"
+priority = 400
+
+# vsbridge ships no injections: it is an [api] trait mod, wired into the game by
+# packaging/android/native_stage_bundles.py --wire-api, which generates the crate, adds it to
+# crates/horizon-android and calls `horizon_native_mod_<n>_vsbridge::hooks()` from android_main.rs.
+#
+# [api].path is where `src/` sits inside this bundle folder, as the build script reads it:
+# (bundle)/src if it is a directory, else (mixin root)/src.
+[api]
+path = "."
+entry = "hooks"
+
+# No horizon_revision pin: native_build.sh rewrites it to the commit it builds
+# (`native_stage_bundles.py` stage_bundles), so the mod is checked against the version it ships
+# with, not against the one it was written on.

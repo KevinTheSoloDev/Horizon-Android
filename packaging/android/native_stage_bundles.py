@@ -107,6 +107,7 @@ def stage_bundles(work: pathlib.Path, commit: str, inputs: list[pathlib.Path]):
                     f'horizon-client = {{ path = "../../crates/horizon-client", default-features = false }}\n'
                     f'serde = {{ version = "1", features = ["derive"] }}\n'
                     f'serde_json = "1"\nglam = "0.30"\nlog = "0.4"\ntoml = "1.1"\n'
+                    f'flate2 = {{ version = "1", default-features = false, features = ["rust_backend"] }}\n'
                 )
                 (api_dst / "Cargo.toml").write_text(cargo_toml, encoding="utf-8")
                 (api_dst / "entry.json").write_text(
