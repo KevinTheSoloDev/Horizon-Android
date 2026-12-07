@@ -31,6 +31,18 @@ mkdir "$work/source"
 git -C "$source" archive --format=tar HEAD | tar -x -C "$work/source"
 find "$work/source" -type l -delete
 echo "$commit" > "$work/source/.horizon-revision"
+# The source pins its own Rust (rust-toolchain.toml): rustup switches to that channel as soon as
+# cargo runs inside the tree, and a channel rustup installs on the way has no Android target, so
+# the build dies with "can't find crate for `core`". Give the pinned channel the target first.
+if [ -f "$work/source/rust-toolchain.toml" ] && command -v rustup > /dev/null; then
+  channel=$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+    "$work/source/rust-toolchain.toml" | head -1)
+  if [ -n "${channel:-}" ]; then
+    echo "native_build: the source pins Rust $channel; adding its Android target"
+    rustup toolchain install "$channel" --profile minimal --target aarch64-linux-android
+    rustup target add --toolchain "$channel" aarch64-linux-android
+  fi
+fi
 
 manifest=crates/horizon-android/Cargo.toml
 lib_line='path = "../horizon-client/src/android_lib.rs"'
